@@ -58,13 +58,26 @@ class MusicOperationsTest(unittest.TestCase):
         with engine.begin() as connection:
             connection.execute(DropSchema(schema, cascade=True))
 
-    def create_playlist(self, name, owner=ALICE):
+    def add_test_playlist(self, name, owner=ALICE):
         return add_playlist(name, owner, partial(playlists.add_playlist, self.db))
 
+    def add_test_track(self, playlist, track_id, owner=ALICE):
+        repository = partial(playlists.add_track_to_playlist, self.db)
+        return add_track_to_playlist(playlist.id, owner, track_id, repository)
+
+    def get_test_tracks(self, playlist):
+        repository = partial(playlists.get_playlist, self.db)
+        return get_playlist(playlist.id, ALICE, repository).tracks
+
+    def test_trims_playlist_name(self):
+        playlist = self.add_test_playlist("  Mix  ")
+
+        self.assertEqual(playlist.name, "Mix")
+
     def test_lists_only_own_playlists_in_name_order(self):
-        self.create_playlist("  Mix  ")
-        self.create_playlist("Alpha")
-        self.create_playlist("Other", BOB)
+        self.add_test_playlist("Mix")
+        self.add_test_playlist("Alpha")
+        self.add_test_playlist("Other", BOB)
 
         result = get_playlists(ALICE, partial(playlists.get_playlists, self.db))
 
@@ -74,27 +87,40 @@ class MusicOperationsTest(unittest.TestCase):
         )
 
     def test_rejects_reading_another_users_playlist(self):
-        playlist = self.create_playlist("Mix")
+        playlist = self.add_test_playlist("Mix")
 
         with self.assertRaises(PlaylistNotFound):
             get_playlist(playlist.id, BOB, partial(playlists.get_playlist, self.db))
 
-    def test_adds_tracks_in_order_without_duplicates(self):
-        playlist = self.create_playlist("Mix")
-        append = partial(playlists.add_track_to_playlist, self.db)
+    def test_adds_tracks_in_order(self):
+        playlist = self.add_test_playlist("Mix")
+        self.add_test_track(playlist, TRACK_X)
+        self.add_test_track(playlist, TRACK_Y)
 
-        add_track_to_playlist(playlist.id, ALICE, TRACK_X, append)
-        add_track_to_playlist(playlist.id, ALICE, TRACK_Y, append)
-        with self.assertRaises(TrackAlreadyInPlaylist):
-            add_track_to_playlist(playlist.id, ALICE, TRACK_X, append)
-
-        result = get_playlist(playlist.id, ALICE, partial(playlists.get_playlist, self.db))
+        tracks = self.get_test_tracks(playlist)
         self.assertEqual(
-            [(track.track_id, track.position) for track in result.tracks],
+            [(track.track_id, track.position) for track in tracks],
             [(TRACK_X, 1), (TRACK_Y, 2)],
         )
 
-    def test_keeps_repeated_listening_events_in_own_history(self):
+    def test_rejects_duplicate_track(self):
+        playlist = self.add_test_playlist("Mix")
+        self.add_test_track(playlist, TRACK_X)
+
+        with self.assertRaises(TrackAlreadyInPlaylist):
+            self.add_test_track(playlist, TRACK_X)
+
+        self.assertEqual([track.track_id for track in self.get_test_tracks(playlist)], [TRACK_X])
+
+    def test_rejects_adding_track_to_another_users_playlist(self):
+        playlist = self.add_test_playlist("Mix")
+
+        with self.assertRaises(PlaylistNotFound):
+            self.add_test_track(playlist, TRACK_X, BOB)
+
+        self.assertEqual(self.get_test_tracks(playlist), [])
+
+    def test_keeps_repeated_listening_events(self):
         save = partial(listenings.add_listening, self.db)
         get_history = partial(listenings.get_listening_history, self.db)
 
@@ -103,4 +129,11 @@ class MusicOperationsTest(unittest.TestCase):
 
         self.assertNotEqual(first.id, second.id)
         self.assertCountEqual(get_listening_history(ALICE, get_history), [first, second])
-        self.assertEqual(get_listening_history(BOB, get_history), [])
+
+    def test_lists_only_own_listening_events(self):
+        save = partial(listenings.add_listening, self.db)
+        add_listening(ALICE, TRACK_X, save)
+        bobs_listening = add_listening(BOB, TRACK_Y, save)
+
+        get_history = partial(listenings.get_listening_history, self.db)
+        self.assertEqual(get_listening_history(BOB, get_history), [bobs_listening])

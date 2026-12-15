@@ -24,15 +24,25 @@ public final class OperationsTest {
     private final ListeningService listenings = new ListeningService(library, library, library);
 
     public static void main(String[] args) {
+        new OperationsTest().trimsPlaylistName();
         new OperationsTest().listsOnlyOwnPlaylistsInNameOrder();
         new OperationsTest().rejectsReadingAnotherUsersPlaylist();
-        new OperationsTest().addsTracksInOrderWithoutDuplicates();
-        new OperationsTest().keepsRepeatedListeningEventsInOwnHistory();
-        System.out.println("Java: 4 tests passed");
+        new OperationsTest().addsTracksInOrder();
+        new OperationsTest().rejectsDuplicateTrack();
+        new OperationsTest().rejectsAddingTrackToAnotherUsersPlaylist();
+        new OperationsTest().keepsRepeatedListeningEvents();
+        new OperationsTest().listsOnlyOwnListeningEvents();
+        System.out.println("Java: 8 tests passed");
+    }
+
+    private void trimsPlaylistName() {
+        var playlist = playlists.addPlaylist("  Mix  ", ALICE);
+
+        check(playlist.getName().equals("Mix"), "Expected the trimmed name Mix");
     }
 
     private void listsOnlyOwnPlaylistsInNameOrder() {
-        playlists.addPlaylist("  Mix  ", ALICE);
+        playlists.addPlaylist("Mix", ALICE);
         playlists.addPlaylist("Alpha", ALICE);
         playlists.addPlaylist("Other", BOB);
 
@@ -50,14 +60,12 @@ public final class OperationsTest {
                 () -> playlists.getPlaylist(playlist.getId(), BOB));
     }
 
-    private void addsTracksInOrderWithoutDuplicates() {
+    private void addsTracksInOrder() {
         var playlist = playlists.addPlaylist("Mix", ALICE);
         var id = playlist.getId();
 
         playlists.addTrackToPlaylist(id, ALICE, TRACK_X.id());
         playlists.addTrackToPlaylist(id, ALICE, TRACK_Y.id());
-        expectError(PlaylistException.DuplicateTrack.class,
-                () -> playlists.addTrackToPlaylist(id, ALICE, TRACK_X.id()));
 
         var result = playlists.getPlaylist(id, ALICE).getTracks();
         check(result.size() == 2, "Expected exactly two tracks");
@@ -65,7 +73,29 @@ public final class OperationsTest {
         check(result.get(1).track().equals(TRACK_Y) && result.get(1).position() == 2, "Expected Y at 2");
     }
 
-    private void keepsRepeatedListeningEventsInOwnHistory() {
+    private void rejectsDuplicateTrack() {
+        var id = playlists.addPlaylist("Mix", ALICE).getId();
+        playlists.addTrackToPlaylist(id, ALICE, TRACK_X.id());
+
+        expectError(PlaylistException.DuplicateTrack.class,
+                () -> playlists.addTrackToPlaylist(id, ALICE, TRACK_X.id()));
+
+        var tracks = playlists.getPlaylist(id, ALICE).getTracks();
+        check(tracks.size() == 1 && tracks.get(0).track().equals(TRACK_X),
+                "Expected only the original Track X");
+    }
+
+    private void rejectsAddingTrackToAnotherUsersPlaylist() {
+        var id = playlists.addPlaylist("Mix", ALICE).getId();
+
+        expectError(PlaylistException.NotFound.class,
+                () -> playlists.addTrackToPlaylist(id, BOB, TRACK_X.id()));
+
+        check(playlists.getPlaylist(id, ALICE).getTracks().isEmpty(),
+                "Alice's playlist must remain empty");
+    }
+
+    private void keepsRepeatedListeningEvents() {
         var first = listenings.addListening(ALICE, TRACK_X.id());
         var second = listenings.addListening(ALICE, TRACK_X.id());
         var history = listenings.getListeningHistory(ALICE);
@@ -73,7 +103,14 @@ public final class OperationsTest {
         check(!first.id().equals(second.id()), "Expected separate event IDs");
         check(history.size() == 2 && history.containsAll(List.of(first, second)),
                 "Expected both listening events in Alice's history");
-        check(listenings.getListeningHistory(BOB).isEmpty(), "Bob's history must be empty");
+    }
+
+    private void listsOnlyOwnListeningEvents() {
+        listenings.addListening(ALICE, TRACK_X.id());
+        var bobsListening = listenings.addListening(BOB, TRACK_Y.id());
+
+        check(listenings.getListeningHistory(BOB).equals(List.of(bobsListening)),
+                "Expected only Bob's listening event");
     }
 
     private static void check(boolean condition, String message) {
